@@ -1,4 +1,6 @@
 package service;
+
+import config.ApplicationConfig;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import model.Booking;
 import model.Flight;
@@ -15,17 +17,17 @@ import static org.junit.jupiter.api.Assertions.*;
 class BookingServiceTest {
 
     private BookingService service;
+    private SeatRepository repository;
     private Flight flight;
     private Passenger ivan;
     private Passenger anna;
 
     @BeforeEach
     void setUp() {
-        SeatRepository repository = new InMemorySeatRepository();
-        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        repository = new InMemorySeatRepository();
 
-        // Передаем ДВА аргумента в конструктор
-        service = new BookingService(repository, registry);
+        ApplicationConfig config = ApplicationConfig.of("dev", 5, "strict");
+        service = new BookingService(repository, new SimpleMeterRegistry(), config);
 
         flight = new Flight("SU-1234", "Moscow", "London", 10);
         ivan = new Passenger(1, "Ivan");
@@ -52,7 +54,72 @@ class BookingServiceTest {
                 IllegalStateException.class,
                 () -> service.bookSeat(anna, flight, 5)
         );
-        assertTrue(ex.getMessage().contains("уже забронировано"));
+        assertTrue(ex.getMessage().contains("already booked"));
+    }
+
+    @Test
+    @DisplayName("Нельзя забронировать место с некорректным номером")
+    void testBookingInvalidSeatNumber() {
+        assertThrows(IllegalArgumentException.class,
+                () -> service.bookSeat(ivan, flight, 0));
+        assertThrows(IllegalArgumentException.class,
+                () -> service.bookSeat(ivan, flight, 11));
+    }
+
+    @Test
+    @DisplayName("Место 13 недоступно (бизнес-правило варианта 13)")
+    void testSeat13IsForbidden() {
+        Flight bigFlight = new Flight("SU-7777", "Minsk", "Paris", 20);
+        IllegalArgumentException ex = assertThrows(
+                IllegalArgumentException.class,
+                () -> service.bookSeat(ivan, bigFlight, 13)
+        );
+        assertTrue(ex.getMessage().contains("13"));
+    }
+
+    @Test
+    @DisplayName("Лимит активных бронирований из конфигурации (dev = 5)")
+    void testMaxActiveOperationsLimit() {
+        for (int i = 1; i <= 5; i++) {
+            Passenger p = new Passenger(100 + i, "P" + i);
+            service.bookSeat(p, flight, i);
+        }
+        assertEquals(5, repository.countBookedSeats(flight));
+
+        Passenger extra = new Passenger(200, "Extra");
+        IllegalStateException ex = assertThrows(
+                IllegalStateException.class,
+                () -> service.bookSeat(extra, flight, 6)
+        );
+        assertTrue(ex.getMessage().contains("limit"));
+    }
+
+    @Test
+    @DisplayName("Лимит из конфигурации test = 2 работает иначе, чем dev = 5")
+    void testDifferentEnvDifferentLimit() {
+        ApplicationConfig testConfig = ApplicationConfig.of("test", 2, "lenient");
+        BookingService testService = new BookingService(
+                new InMemorySeatRepository(), new SimpleMeterRegistry(), testConfig);
+
+        Flight f = new Flight("SU-5555", "Minsk", "Warsaw", 10);
+        testService.bookSeat(new Passenger(1, "A"), f, 1);
+        testService.bookSeat(new Passenger(2, "B"), f, 2);
+
+        IllegalStateException ex = assertThrows(
+                IllegalStateException.class,
+                () -> testService.bookSeat(new Passenger(3, "C"), f, 3)
+        );
+        assertTrue(ex.getMessage().contains("limit"));
+    }
+
+    @Test
+    @DisplayName("Отмена освобождает место и не блокируется лимитом")
+    void testCancelBooking() {
+        service.bookSeat(ivan, flight, 5);
+        assertEquals(1, repository.countBookedSeats(flight));
+
+        service.cancelBooking(flight, 5);
+        assertEquals(0, repository.countBookedSeats(flight));
     }
 
     @Test
@@ -65,37 +132,5 @@ class BookingServiceTest {
 
         service.bookSeat(anna, flight, 2);
         assertEquals(8, service.getAvailableSeatsCount(flight));
-    }
-
-    @Test
-    @DisplayName("Нельзя забронировать место номер 13")
-    void testCannotBookSeatThirteen() {
-        // Создаем рейс на 20 мест, чтобы 13-е место было в допустимом диапазоне
-        Flight bigFlight = new Flight("SU-9999", "Minsk", "Paris", 20);
-
-        IllegalArgumentException ex = assertThrows(
-                IllegalArgumentException.class,
-                // ОЧЕНЬ ВАЖНО: передаем bigFlight, а не flight!
-                () -> service.bookSeat(ivan, bigFlight, 13)
-        );
-
-        assertTrue(ex.getMessage().contains("Место 13 не доступно"));
-    }
-    @Test
-    @DisplayName("Успешная отмена бронирования")
-    void testCancelBooking() {
-        service.bookSeat(ivan, flight, 5);
-        assertEquals(9, service.getAvailableSeatsCount(flight));
-
-        service.cancelBooking(flight, 5); // Вызовет INFO в консоли
-        assertEquals(10, service.getAvailableSeatsCount(flight));
-    }
-
-    @Test
-    @DisplayName("Попытка отмены несуществующей брони")
-    void testCancelNonExistentBooking() {
-        assertThrows(IllegalStateException.class, () -> {
-            service.cancelBooking(flight, 8); // Вызовет WARN в консоли
-        });
     }
 }

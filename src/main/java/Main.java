@@ -1,3 +1,4 @@
+import config.ApplicationConfig;
 import io.micrometer.prometheusmetrics.PrometheusConfig;
 import io.micrometer.prometheusmetrics.PrometheusMeterRegistry;
 import com.sun.net.httpserver.HttpServer;
@@ -13,14 +14,24 @@ import java.net.InetSocketAddress;
 
 public class Main {
     public static void main(String[] args) throws IOException {
-        // 1. Создаем реестр метрик
+        // 1. Загружаем конфигурацию (ЛР №7).
+        //    Приоритет: -Dapp.config=... → переменная APP_CONFIG → ошибка.
+        ApplicationConfig config = ApplicationConfig.load();
+
+        System.out.println("=========================================");
+        System.out.println("Окружение:               " + config.getEnvironment());
+        System.out.println("max.active.operations:   " + config.getMaxActiveOperations());
+        System.out.println("availability.check.mode: " + config.getAvailabilityCheckMode());
+        System.out.println("=========================================");
+
+        // 2. Создаем реестр метрик
         PrometheusMeterRegistry registry = new PrometheusMeterRegistry(PrometheusConfig.DEFAULT);
 
-        // 2. Передаем его в сервис
+        // 3. Передаем реестр и конфигурацию в сервис
         SeatRepository repository = new InMemorySeatRepository();
-        BookingService bookingService = new BookingService(repository, registry);
+        BookingService bookingService = new BookingService(repository, registry, config);
 
-        // 3. Запускаем HTTP-сервер на порту 8081
+        // 4. Запускаем HTTP-сервер на порту 8081
         HttpServer server = HttpServer.create(new InetSocketAddress(8081), 0);
         server.createContext("/metrics", exchange -> {
             String response = registry.scrape(); // Получаем метрики в формате Prometheus
@@ -34,51 +45,61 @@ public class Main {
         server.start();
         System.out.println("Сервер метрик запущен на http://localhost:8081/metrics");
 
-        // 4. Выполняем операции для генерации метрик
+        // 5. Выполняем операции для генерации метрик.
+        //    Лимит активных бронирований теперь берётся из конфигурации,
+        //    поэтому все вызовы bookSeat оборачиваем в try/catch.
+
         Flight flight = new Flight("SU-1234", "Moscow", "London", 10);
         Passenger ivan = new Passenger(1, "Ivan");
 
-        bookingService.bookSeat(ivan, flight, 5); // Успешно
-        bookingService.bookSeat(ivan, flight, 6);
-        bookingService.bookSeat(ivan, flight, 7);
-        bookingService.bookSeat(ivan, flight, 8);
-        bookingService.bookSeat(ivan, flight, 9);
-        bookingService.bookSeat(ivan, flight, 10);
-        Passenger oleg = new Passenger(3, "Oleg");
-        Passenger olga = new Passenger(4, "Olga");
-        bookingService.bookSeat(ivan, flight, 4);
+        // Демонстрация лимита: в dev (5) пройдёт 5 бронирований, в test (2) — только 2.
+        int[] seatsToBook = {5, 6, 7, 8, 9, 10, 4};
+        for (int seat : seatsToBook) {
+            try {
+                bookingService.bookSeat(ivan, flight, seat);
+                System.out.println("OK: место " + seat + " забронировано. " +
+                        "Активных: " + repository.countBookedSeats(flight) +
+                        "/" + config.getMaxActiveOperations());
+            } catch (Exception e) {
+                System.out.println("LIMIT/ERROR: место " + seat + " → " + e.getMessage());
+            }
+        }
+
+        // Отмена: сначала корректная, потом попытки отменить несуществующее.
         try {
-            bookingService.cancelBooking(flight, 9); // Пытаемся отменить то, чего нет
-        } catch (Exception e) {}
-
-        bookingService.cancelBooking(flight, 6);
-
+            bookingService.cancelBooking(flight, 6);
+        } catch (Exception e) {
+            System.out.println("ERROR: " + e.getMessage());
+        }
         try {
-            bookingService.cancelBooking(flight, 10); // Пытаемся отменить то, чего нет
-        } catch (Exception e) {}
+            bookingService.cancelBooking(flight, 9);
+        } catch (Exception e) {
+            System.out.println("ERROR: " + e.getMessage());
+        }
 
-        try { bookingService.cancelBooking(flight, 8); } catch (Exception e) {} // Ошибка
-        bookingService.cancelBooking(flight, 5); // Успешно
-
-
+        // Второй рейс
         Flight newFlight = new Flight("SU-9999", "Minsk", "Paris", 20);
         Passenger maria = new Passenger(5, "Maria");
-        bookingService.bookSeat(maria, newFlight, 1);
-       // Passenger pavel = new Passenger(6, "Pavel");
-       // bookingService.bookSeat(pavel, newFlight, 2);
+        Passenger pavel = new Passenger(6, "Pavel");
+        try { bookingService.bookSeat(maria, newFlight, 1); }
+        catch (Exception e) { System.out.println("ERROR: " + e.getMessage()); }
+        try { bookingService.bookSeat(pavel, newFlight, 2); }
+        catch (Exception e) { System.out.println("ERROR: " + e.getMessage()); }
 
-
-
-        try {
-            bookingService.cancelBooking(newFlight, 15);
-        } catch (Exception e) {}
-
-        try {
-            bookingService.cancelBooking(newFlight, 16);
-        } catch (Exception e) {}
-
-
-
+        // Третий рейс — проверка бизнес-правила «место 13» и дублей
+        Flight demoFlight = new Flight("DEMO-777", "Minsk", "Warsaw", 10);
+        Passenger demoUser  = new Passenger(99, "DemoUser");
+        Passenger demoUser2 = new Passenger(100, "DemoUser2");
+        try { bookingService.bookSeat(demoUser2, demoFlight, 2); }
+        catch (Exception e) { System.out.println("ERROR: " + e.getMessage()); }
+        try { bookingService.cancelBooking(demoFlight, 1); }
+        catch (Exception e) { System.out.println("ERROR: " + e.getMessage()); }
+        try { bookingService.cancelBooking(demoFlight, 9); }
+        catch (Exception e) { System.out.println("ERROR: " + e.getMessage()); }
+        try { bookingService.bookSeat(demoUser, demoFlight, 2); }
+        catch (Exception e) { System.out.println("ERROR: " + e.getMessage()); }
+        try { bookingService.bookSeat(demoUser, demoFlight, 13); }
+        catch (Exception e) { System.out.println("ERROR: " + e.getMessage()); }
 
         System.out.println("Операции выполнены. Нажмите Enter для выхода...");
         System.in.read(); // Держим сервер запущенным
