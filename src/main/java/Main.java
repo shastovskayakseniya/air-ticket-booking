@@ -13,11 +13,21 @@ import java.io.OutputStream;
 import java.net.InetSocketAddress;
 
 public class Main {
+
     public static void main(String[] args) throws IOException {
         // 1. Загружаем конфигурацию (ЛР №7).
         //    Приоритет: -Dapp.config=... → переменная APP_CONFIG → ошибка.
         ApplicationConfig config = ApplicationConfig.load();
-
+// Секрет: читаем из переменной окружения (безопаснее, чем -D в командной строке)
+        String secret = System.getenv("TEST_SECRET");
+        if (secret == null || secret.isBlank()) {
+            secret = System.getProperty("app.secret");
+        }
+        if (secret == null || secret.isBlank()) {
+            System.out.println("Secret not provided (ok for local run)");
+        } else {
+            System.out.println("Secret received, length=" + secret.length());
+        }
         System.out.println("=========================================");
         System.out.println("Окружение:               " + config.getEnvironment());
         System.out.println("max.active.operations:   " + config.getMaxActiveOperations());
@@ -101,6 +111,15 @@ public class Main {
         try { bookingService.bookSeat(demoUser, demoFlight, 13); }
         catch (Exception e) { System.out.println("ERROR: " + e.getMessage()); }
 
+        if (System.getProperty("app.demo.exit") != null) {
+            System.out.println("Demo mode: exiting immediately");
+            server.stop(0);
+            return;
+        }
+
+        System.out.println("Operations completed. Press Enter to exit...");
+        System.in.read();
+        server.stop(0);
         System.out.println("Операции выполнены. Нажмите Enter для выхода...");
         System.in.read(); // Держим сервер запущенным
         server.stop(0);
