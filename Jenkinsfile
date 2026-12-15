@@ -40,7 +40,7 @@ pipeline {
 
         stage('Package') {
             steps {
-                bat '"C:\\Program Files\\apache-maven-3.9.16\\bin\\mvn.cmd" package -DskipTests'
+                bat '"C:\\Program Files\\apache-maven-3.9.16\\bin\\mvn.cmd" clean package -DskipTests'
             }
         }
 
@@ -51,7 +51,7 @@ pipeline {
                     if (!fileExists(configPath)) {
                         error("Config not found: ${configPath}")
                     }
-                    bat "java -Dapp.config=${configPath} -Dapp.demo.exit=true -jar target\\air-ticket-booking-1.0-SNAPSHOT.jar"
+                    bat "java -Dapp.config=${configPath} -Dapp.demo.exit=true -jar target\\application.jar"
                 }
             }
         }
@@ -61,7 +61,7 @@ pipeline {
                 withCredentials([string(credentialsId: 'test-secret-token', variable: 'TEST_SECRET')]) {
                     bat """
                         @echo off
-                        java -Dapp.config=config/${params.TARGET_ENV}.properties -Dapp.demo.exit=true -jar target\\air-ticket-booking-1.0-SNAPSHOT.jar
+                        java -Dapp.config=config/${params.TARGET_ENV}.properties -Dapp.demo.exit=true -jar target\\application.jar
                     """
                 }
             }
@@ -73,7 +73,7 @@ pipeline {
                     @echo off
                     echo ===== Deploy =====
 
-                    if not exist "target\\air-ticket-booking-1.0-SNAPSHOT.jar" (
+                    if not exist "target\\application.jar" (
                         echo ERROR: JAR not found in target/
                         exit /b 1
                     )
@@ -97,7 +97,7 @@ pipeline {
                     )
 
                     echo Copying new JAR...
-                    copy /Y "target\\air-ticket-booking-1.0-SNAPSHOT.jar" "%DEPLOY_DIR%\\application.jar"
+                    copy /Y "target\\application.jar" "%DEPLOY_DIR%\\application.jar"
                     if errorlevel 1 exit /b 1
 
                     echo Copying configs...
