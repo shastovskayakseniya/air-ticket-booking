@@ -133,4 +133,13 @@ class BookingServiceTest {
         service.bookSeat(anna, flight, 2);
         assertEquals(8, service.getAvailableSeatsCount(flight));
     }
+
+
+
+
+    @Test
+    void demoFailureForLab8() {
+        org.junit.jupiter.api.Assertions.fail("Demo: this test must block Deploy");
+    }
+
 }
