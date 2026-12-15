@@ -137,9 +137,8 @@ class BookingServiceTest {
 
 
 
-    @Test
+   /* @Test
     void demoFailureForLab8() {
-        org.junit.jupiter.api.Assertions.fail("Demo: this test must block Deploy");
-    }
+        org.junit.jupiter.api.Assertions.fail("Demo: this test must block Deploy");}*/
 
 }
