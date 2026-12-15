@@ -64,7 +64,8 @@
     </dependencies>
 
     <build>
-        <finalName>air-ticket-booking-${project.version}</finalName>
+        <finalName>application</finalName>
+
 
         <resources>
             <resource>
