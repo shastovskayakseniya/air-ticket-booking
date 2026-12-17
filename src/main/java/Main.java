@@ -1,7 +1,7 @@
+import com.sun.net.httpserver.HttpServer;
 import config.ApplicationConfig;
 import io.micrometer.prometheusmetrics.PrometheusConfig;
 import io.micrometer.prometheusmetrics.PrometheusMeterRegistry;
-import com.sun.net.httpserver.HttpServer;
 import model.Booking;
 import model.Flight;
 import model.Passenger;
@@ -12,6 +12,7 @@ import service.BookingService;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
+import java.util.ArrayList;
 import java.util.List;
 
 public class Main {
@@ -46,19 +47,24 @@ public class Main {
         SeatRepository repository = new InMemorySeatRepository();
         BookingService bookingService = new BookingService(repository, registry, config);
 
-        // 4. Start HTTP server on port 8081
-        HttpServer server = HttpServer.create(new InetSocketAddress(8081), 0);
-        server.createContext("/metrics", exchange -> {
-            String response = registry.scrape();
-            exchange.getResponseHeaders().set("Content-Type", "text/plain; version=0.0.4; charset=utf-8");
-            exchange.sendResponseHeaders(200, response.getBytes().length);
-            OutputStream os = exchange.getResponseBody();
-            os.write(response.getBytes());
-            os.close();
-        });
-        server.setExecutor(null);
-        server.start();
-        System.out.println("Metrics server started at http://localhost:8081/metrics");
+        // 4. Start HTTP server on port 8081 only in interactive mode
+        boolean demoExit = System.getProperty("app.demo.exit") != null;
+        HttpServer server = null;
+        if (!demoExit) {
+            server = HttpServer.create(new InetSocketAddress(8081), 0);
+            server.createContext("/metrics", exchange -> {
+                String response = registry.scrape();
+                exchange.getResponseHeaders().set(
+                        "Content-Type", "text/plain; version=0.0.4; charset=utf-8");
+                exchange.sendResponseHeaders(200, response.getBytes().length);
+                OutputStream os = exchange.getResponseBody();
+                os.write(response.getBytes());
+                os.close();
+            });
+            server.setExecutor(null);
+            server.start();
+            System.out.println("Metrics server started at http://localhost:8081/metrics");
+        }
 
         // 5. Perform operations to generate metrics.
         Flight flight = new Flight("SU-1234", "Moscow", "London", 10);
@@ -93,70 +99,98 @@ public class Main {
         Flight newFlight = new Flight("SU-9999", "Minsk", "Paris", 20);
         Passenger maria = new Passenger(5, "Maria");
         Passenger pavel = new Passenger(6, "Pavel");
-        try { bookingService.bookSeat(maria, newFlight, 1); }
-        catch (Exception e) { System.out.println("ERROR: " + e.getMessage()); }
-        try { bookingService.bookSeat(pavel, newFlight, 2); }
-        catch (Exception e) { System.out.println("ERROR: " + e.getMessage()); }
+        try {
+            bookingService.bookSeat(maria, newFlight, 1);
+        } catch (Exception e) {
+            System.out.println("ERROR: " + e.getMessage());
+        }
+        try {
+            bookingService.bookSeat(pavel, newFlight, 2);
+        } catch (Exception e) {
+            System.out.println("ERROR: " + e.getMessage());
+        }
 
         // Third flight — check the "seat 13" business rule and duplicates
         Flight demoFlight = new Flight("DEMO-777", "Minsk", "Warsaw", 10);
-        Passenger demoUser  = new Passenger(99, "DemoUser");
+        Passenger demoUser = new Passenger(99, "DemoUser");
         Passenger demoUser2 = new Passenger(100, "DemoUser2");
-        try { bookingService.bookSeat(demoUser2, demoFlight, 2); }
-        catch (Exception e) { System.out.println("ERROR: " + e.getMessage()); }
-        try { bookingService.cancelBooking(demoFlight, 1); }
-        catch (Exception e) { System.out.println("ERROR: " + e.getMessage()); }
-        try { bookingService.cancelBooking(demoFlight, 9); }
-        catch (Exception e) { System.out.println("ERROR: " + e.getMessage()); }
-        try { bookingService.bookSeat(demoUser, demoFlight, 2); }
-        catch (Exception e) { System.out.println("ERROR: " + e.getMessage()); }
-        try { bookingService.bookSeat(demoUser, demoFlight, 13); }
-        catch (Exception e) { System.out.println("ERROR: " + e.getMessage()); }
-
-        // =========================================================
-        // ИНДИВИДУАЛЬНОЕ ЗАДАНИЕ
-        // =========================================================
-
-        // 1) Групповое бронирование: превышение max.passengers.per.booking
-        List<Passenger> tooManyPassengers = List.of(
-                new Passenger(201, "Anna"),
-                new Passenger(202, "Boris"),
-                new Passenger(203, "Vera")
-        );
-        List<Integer> seatsForTooMany = List.of(3, 4, 5);
         try {
-            bookingService.bookGroup(newFlight, tooManyPassengers, seatsForTooMany);
+            bookingService.bookSeat(demoUser2, demoFlight, 2);
+        } catch (Exception e) {
+            System.out.println("ERROR: " + e.getMessage());
+        }
+        try {
+            bookingService.cancelBooking(demoFlight, 1);
+        } catch (Exception e) {
+            System.out.println("ERROR: " + e.getMessage());
+        }
+        try {
+            bookingService.cancelBooking(demoFlight, 9);
+        } catch (Exception e) {
+            System.out.println("ERROR: " + e.getMessage());
+        }
+        try {
+            bookingService.bookSeat(demoUser, demoFlight, 2);
+        } catch (Exception e) {
+            System.out.println("ERROR: " + e.getMessage());
+        }
+        try {
+            bookingService.bookSeat(demoUser, demoFlight, 13);
+        } catch (Exception e) {
+            System.out.println("ERROR: " + e.getMessage());
+        }
+
+        // =========================================================
+        // ИНДИВИДУАЛЬНОЕ ЗАДАНИЕ (выполняется до demo-exit)
+        // =========================================================
+
+        Flight groupFlight = new Flight("SU-GRP", "Moscow", "Kazan", 20);
+        int maxPassengers = config.getMaxPassengersPerBooking();
+
+        // 1) Превышение лимита пассажиров: берём maxPassengers + 1
+        List<Passenger> tooManyPassengers = new ArrayList<>();
+        List<Integer> seatsTooMany = new ArrayList<>();
+        for (int i = 1; i <= maxPassengers + 1; i++) {
+            tooManyPassengers.add(new Passenger(300 + i, "ExtraPax" + i));
+            seatsTooMany.add(i);
+        }
+        try {
+            bookingService.bookGroup(groupFlight, tooManyPassengers, seatsTooMany);
             System.out.println("GROUP LIMIT/ERROR: expected rejection, but booking succeeded");
         } catch (IllegalArgumentException e) {
             System.out.println("GROUP LIMIT/ERROR: " + e.getMessage());
         }
 
-        // 2) Групповое бронирование в пределах лимита (2 пассажира для dev)
-        List<Passenger> allowedGroup = List.of(
-                new Passenger(204, "Dmitry"),
-                new Passenger(205, "Elena")
-        );
-        List<Integer> seatsForAllowed = List.of(3, 4);
+        // 2) Групповое бронирование в пределах лимита (2 пассажира)
+        int allowedCount = Math.min(2, maxPassengers);
+        List<Passenger> allowedGroup = new ArrayList<>();
+        List<Integer> seatsAllowed = new ArrayList<>();
+        for (int i = 1; i <= allowedCount; i++) {
+            allowedGroup.add(new Passenger(400 + i, "GroupUser" + i));
+            seatsAllowed.add(i);
+        }
         try {
-            List<Booking> created = bookingService.bookGroup(newFlight, allowedGroup, seatsForAllowed);
-            System.out.println("GROUP OK: " + created.size() + " passengers booked on "
-                    + newFlight.getFlightNumber());
+            List<Booking> created = bookingService.bookGroup(
+                    groupFlight, allowedGroup, seatsAllowed);
+            System.out.println("GROUP OK: " + created.size()
+                    + " passengers booked on " + groupFlight.getFlightNumber()
+                    + ", hold=" + config.getHoldDurationMinutes() + " min");
         } catch (Exception e) {
             System.out.println("GROUP ERROR: " + e.getMessage());
         }
 
         // 3) Админ-отмена с неверным секретом
         try {
-            bookingService.adminCancelBooking(flight, 5, "wrong-secret");
+            bookingService.adminCancelBooking(groupFlight, 1, "wrong-secret");
             System.out.println("ADMIN CANCEL ERROR: expected rejection");
         } catch (SecurityException e) {
             System.out.println("ADMIN CANCEL rejected (wrong secret): " + e.getMessage());
         }
 
-        // 4) Админ-отмена с корректным секретом (если секрет передан)
+        // 4) Админ-отмена с корректным секретом
         if (secret != null && !secret.isBlank()) {
             try {
-                bookingService.adminCancelBooking(flight, 5, secret);
+                bookingService.adminCancelBooking(groupFlight, 1, secret);
                 System.out.println("ADMIN CANCEL OK with valid secret");
             } catch (SecurityException e) {
                 System.out.println("ADMIN CANCEL rejected (valid secret): " + e.getMessage());
@@ -166,14 +200,15 @@ public class Main {
         }
 
         // Jenkins / non-interactive mode
-        if (System.getProperty("app.demo.exit") != null) {
+        if (demoExit) {
             System.out.println("Demo mode: exiting immediately");
-            server.stop(0);
             return;
         }
 
         System.out.println("Operations completed. Press Enter to exit...");
         System.in.read();
-        server.stop(0);
+        if (server != null) {
+            server.stop(0);
+        }
     }
 }
