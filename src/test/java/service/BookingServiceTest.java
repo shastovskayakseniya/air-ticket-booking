@@ -134,11 +134,27 @@ class BookingServiceTest {
         assertEquals(8, service.getAvailableSeatsCount(flight));
     }
 
+    @Test
+    void rejectsZeroPassengersPerBooking() {
+        assertThrows(IllegalStateException.class, () ->
+                ApplicationConfig.of("dev", 5, "strict", 0, 15, "s"));
+    }
 
+    @Test
+    void rejectsInvalidHoldDuration() {
+        assertThrows(IllegalStateException.class, () ->
+                ApplicationConfig.of("dev", 5, "strict", 2, 0, "s"));
+        assertThrows(IllegalStateException.class, () ->
+                ApplicationConfig.of("dev", 5, "strict", 2, -5, "s"));
+        assertThrows(IllegalStateException.class, () ->
+                ApplicationConfig.of("dev", 5, "strict", 2, 2000, "s"));
+    }
 
-
-   /* @Test
+    /* @Test
     void demoFailureForLab8() {
         org.junit.jupiter.api.Assertions.fail("Demo: this test must block Deploy");}*/
+    }
 
-}
+
+
+

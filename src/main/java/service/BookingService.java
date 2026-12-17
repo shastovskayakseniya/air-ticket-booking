@@ -9,6 +9,10 @@ import model.Passenger;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import repository.SeatRepository;
+import java.util.List;
+import model.Booking;
+import java.util.ArrayList;
+import java.util.List;
 
 public class BookingService {
     private static final Logger log = LoggerFactory.getLogger(BookingService.class);
@@ -16,7 +20,6 @@ public class BookingService {
     private final SeatRepository seatRepository;
     private final ApplicationConfig config;
 
-    // --- МЕТРИКИ ---
     private final Counter totalOps;
     private final Counter successOps;
     private final Counter errorOps;
@@ -39,13 +42,15 @@ public class BookingService {
                 config.getEnvironment(),
                 config.getMaxActiveOperations(),
                 config.getAvailabilityCheckMode());
+        log.info("Individual config: max.passengers.per.booking={}, hold.duration.minutes={}",
+                config.getMaxPassengersPerBooking(),
+                config.getHoldDurationMinutes());
     }
 
     public Booking bookSeat(Passenger passenger, Flight flight, int seatNumber) {
         log.info("Booking request: passenger={}, flight={}, seat={}",
                 passenger.getName(), flight.getFlightNumber(), seatNumber);
 
-        // --- Проверка лимита активных бронирований (из внешней конфигурации) ---
         int currentActive = seatRepository.countBookedSeats(flight);
         if (currentActive >= config.getMaxActiveOperations()) {
             errorOps.increment();
@@ -62,7 +67,6 @@ public class BookingService {
             throw new IllegalArgumentException("Invalid seat number: " + seatNumber);
         }
 
-        // НОВОЕ БИЗНЕС-ПРАВИЛО (Вариант 13)
         if (seatNumber == 13) {
             errorOps.increment();
             log.error("Booking error: seat 13 is not available");
@@ -88,6 +92,42 @@ public class BookingService {
         return booking;
     }
 
+    /**
+     * Групповое бронирование: несколько пассажиров в одном бронировании.
+     * Индивидуальное задание: лимит max.passengers.per.booking.
+     */
+    public List<Booking> bookGroup(Flight flight,
+                                   List<Passenger> passengers,
+                                   List<Integer> seatNumbers) {
+        if (passengers == null || passengers.isEmpty()) {
+            throw new IllegalArgumentException("Passengers list must not be empty");
+        }
+        if (seatNumbers == null || seatNumbers.size() != passengers.size()) {
+            throw new IllegalArgumentException("Passengers and seats count mismatch");
+        }
+
+        if (passengers.size() > config.getMaxPassengersPerBooking()) {
+            errorOps.increment();
+            log.error("Max passengers per booking exceeded: requested={}, max={} (environment: {})",
+                    passengers.size(),
+                    config.getMaxPassengersPerBooking(),
+                    config.getEnvironment());
+            throw new IllegalArgumentException(
+                    "Max passengers per booking exceeded: "
+                            + config.getMaxPassengersPerBooking()
+                            + " (requested: " + passengers.size() + ")");
+        }
+
+        List<Booking> result = new ArrayList<>();
+        for (int i = 0; i < passengers.size(); i++) {
+            result.add(bookSeat(passengers.get(i), flight, seatNumbers.get(i)));
+        }
+
+        log.info("Group booking created: {} passengers on flight {}, hold: {} min",
+                result.size(), flight.getFlightNumber(), config.getHoldDurationMinutes());
+        return result;
+    }
+
     public void cancelBooking(Flight flight, int seatNumber) {
         totalOps.increment();
 
@@ -107,12 +147,51 @@ public class BookingService {
                 seatRepository.countBookedSeats(flight), config.getMaxActiveOperations());
     }
 
+    /**
+     * Административная отмена по секрету (индивидуальное задание).
+     * Секрет берётся из переменной окружения APP_SECRET / TEST_SECRET.
+     */
+    public void adminCancelBooking(Flight flight, int seatNumber, String secret) {
+        log.info("Admin cancel request: flight={}, seat={}", flight.getFlightNumber(), seatNumber);
+
+        if (secret == null || secret.isBlank()) {
+            errorOps.increment();
+            log.error("Admin cancel rejected: secret not provided");
+            throw new SecurityException("Admin secret required");
+        }
+
+        String expected = config.getAdminSecret();
+        if (expected == null || expected.isBlank()) {
+            errorOps.increment();
+            log.error("Admin cancel rejected: admin secret not configured");
+            throw new SecurityException("Admin secret not configured");
+        }
+
+        if (!secret.equals(expected)) {
+            errorOps.increment();
+            log.error("Admin cancel rejected: invalid admin secret");
+            throw new SecurityException("Invalid admin secret");
+        }
+
+        log.info("Admin cancel authorized for flight={}, seat={}",
+                flight.getFlightNumber(), seatNumber);
+        cancelBooking(flight, seatNumber);
+    }
+
     public int getAvailableSeatsCount(Flight flight) {
         return flight.getTotalSeats() - seatRepository.countBookedSeats(flight);
     }
 
     public int getMaxActiveOperations() {
         return config.getMaxActiveOperations();
+    }
+
+    public int getMaxPassengersPerBooking() {
+        return config.getMaxPassengersPerBooking();
+    }
+
+    public int getHoldDurationMinutes() {
+        return config.getHoldDurationMinutes();
     }
 
     public String getEnvironment() {
