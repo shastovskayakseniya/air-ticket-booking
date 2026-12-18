@@ -40,6 +40,10 @@ public class Main {
         System.out.println("hold.duration.minutes:   " + config.getHoldDurationMinutes());
         System.out.println("=========================================");
 
+        if (Boolean.getBoolean("demo.fail")) {
+            throw new IllegalStateException("Intentional failure for rollback test");
+        }
+
         // 2. Create metrics registry
         PrometheusMeterRegistry registry = new PrometheusMeterRegistry(PrometheusConfig.DEFAULT);
 

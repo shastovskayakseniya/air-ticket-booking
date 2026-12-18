@@ -4,8 +4,8 @@ pipeline {
     parameters {
         choice(
             name: 'TARGET_ENV',
-            choices: ['dev', 'test'],
-            description: 'Environment for deployment and verification'
+            choices: ['dev', 'test', 'rollback-demo'],
+            description: 'Environment: dev / test / rollback-demo (fail on Run and Verify + rollback from backup)'
         )
     }
 
@@ -47,7 +47,9 @@ pipeline {
         stage('Validate Config') {
             steps {
                 script {
-                    def configPath = "config/${params.TARGET_ENV}.properties"
+                    // для rollback-demo используем dev.properties
+                    def env = (params.TARGET_ENV == 'rollback-demo') ? 'dev' : params.TARGET_ENV
+                    def configPath = "config/${env}.properties"
                     if (!fileExists(configPath)) {
                         error("Config not found: ${configPath}")
                     }
@@ -59,10 +61,13 @@ pipeline {
         stage('Run with Secret') {
             steps {
                 withCredentials([string(credentialsId: 'test-secret-token', variable: 'TEST_SECRET')]) {
-                    bat """
-                        @echo off
-                        java -Dapp.config=config/${params.TARGET_ENV}.properties -Dapp.demo.exit=true -jar target\\application.jar
-                    """
+                    script {
+                        def env = (params.TARGET_ENV == 'rollback-demo') ? 'dev' : params.TARGET_ENV
+                        bat """
+                            @echo off
+                            java -Dapp.config=config/${env}.properties -Dapp.demo.exit=true -jar target\\application.jar
+                        """
+                    }
                 }
             }
         }
@@ -122,13 +127,22 @@ pipeline {
                     @echo off
                     echo ===== Run and Verify =====
 
-                    set CONFIG=%DEPLOY_DIR%\\config\\%TARGET_ENV%.properties
+                    set ENV=%TARGET_ENV%
+                    if "%TARGET_ENV%"=="rollback-demo" set ENV=dev
+
+                    set CONFIG=%DEPLOY_DIR%\\config\\%ENV%.properties
                     if not exist "%CONFIG%" (
                         echo ERROR: Configuration not found: %CONFIG%
                         exit /b 1
                     )
 
-                    java -Dapp.config=%CONFIG% -Dapp.demo.exit=true -jar "%DEPLOY_DIR%\\application.jar" > run-output.txt 2>&1
+                    set FAIL_FLAG=
+                    if "%TARGET_ENV%"=="rollback-demo" (
+                        echo !!! ROLLBACK DEMO MODE: will simulate failure in Run and Verify !!!
+                        set FAIL_FLAG=-Ddemo.fail=true
+                    )
+
+                    java %FAIL_FLAG% -Dapp.config=%CONFIG% -Dapp.demo.exit=true -jar "%DEPLOY_DIR%\\application.jar" > run-output.txt 2>&1
                     if errorlevel 1 (
                         echo ERROR: Application exited with non-zero code
                         type run-output.txt
@@ -139,9 +153,9 @@ pipeline {
                     type run-output.txt
                     echo --- End of output ---
 
-                    if "%TARGET_ENV%"=="dev" goto :checkDev
-                    if "%TARGET_ENV%"=="test" goto :checkTest
-                    echo ERROR: Unknown environment %TARGET_ENV%
+                    if "%ENV%"=="dev" goto :checkDev
+                    if "%ENV%"=="test" goto :checkTest
+                    echo ERROR: Unknown environment %ENV%
                     exit /b 1
 
                     :checkDev
@@ -160,9 +174,35 @@ pipeline {
                     )
 
                     :smokeOk
-                    echo Smoke test passed for environment %TARGET_ENV%
+                    echo Smoke test passed for environment %ENV%
                 '''
             }
+        }
+    }
+
+    post {
+        failure {
+            bat '''
+                @echo off
+                echo =====================================================
+                echo ===== ROLLBACK =====
+                if exist "%DEPLOY_DIR%\\backup\\previous-application.jar" (
+                    echo Restoring previous version from backup...
+                    copy /Y "%DEPLOY_DIR%\\backup\\previous-application.jar" "%DEPLOY_DIR%\\application.jar"
+                    if errorlevel 1 exit /b 1
+                    echo =====================================================
+                    echo ROLLBACK COMPLETED SUCCESSFULLY
+                    echo Previous version RESTORED from:
+                    echo   %DEPLOY_DIR%\\backup\\previous-application.jar
+                    echo to:
+                    echo   %DEPLOY_DIR%\\application.jar
+                    echo =====================================================
+                ) else (
+                    echo ERROR: backup JAR not found in %DEPLOY_DIR%\\backup\\
+                    echo Rollback skipped.
+                    exit /b 1
+                )
+            '''
         }
     }
 }
